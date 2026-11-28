@@ -1,0 +1,13 @@
+{
+  "name": "Canlı Tahta",
+  "short_name": "Canlı Tahta",
+  "description": "Claude ile sesli sohbet ve canlı tahta",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#15171b",
+  "theme_color": "#15171b",
+  "icons": [
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

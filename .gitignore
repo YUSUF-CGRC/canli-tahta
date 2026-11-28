@@ -1,0 +1,7 @@
+# kişisel tahta kayıtları ve konuşmalar
+tahta/kayitlar/
+# kur.js'nin aldığı yedekler
+*.yedek
+node_modules/
+.DS_Store
+Thumbs.db

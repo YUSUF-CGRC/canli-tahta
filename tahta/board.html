@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#15171b">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-512.png">
+<title>Canlı Tahta</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<link rel="stylesheet" href="/panel.css">
+<style>
+  :root { --bg:#14161b; --ink:#ece9e2; }
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);}
+  #stage{position:relative;flex:1;min-width:0;height:100%;overflow:hidden}
+  #c{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  #overlay{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+  .tex{position:absolute;left:0;top:0;transform-origin:0 0;white-space:nowrap;color:var(--ink)}
+  .svgo{position:absolute;left:0;top:0;transform-origin:0 0}
+  .svgo>svg{width:100%;height:100%;display:block}
+  #overlay.paused .svgo *{animation-play-state:paused!important}
+  #title{position:absolute;top:16px;left:50%;transform:translateX(-50%);text-align:center;color:var(--ink);
+    font:700 40px 'Caveat','Segoe Print',cursive;opacity:0;transition:opacity .4s;pointer-events:none;max-width:86vw;line-height:1.1}
+  #title small{display:block;font:400 18px Inter,'Segoe UI',sans-serif;opacity:.7;margin-top:4px}
+  #caption{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);max-width:80vw;padding:8px 18px;border-radius:10px;
+    background:rgba(0,0,0,.55);color:#fff;font:500 22px Inter,'Segoe UI',sans-serif;text-align:center;opacity:0;transition:opacity .3s;pointer-events:none}
+  #bar{position:absolute;top:10px;right:10px;display:flex;gap:6px;align-items:center;opacity:.4;transition:opacity .2s;z-index:5}
+  #bar:hover{opacity:1}
+  body.chatmode #bar{opacity:.85}
+  body.chatmode #dot, body.chatmode #bPen, body.chatmode #bErase, body.chatmode #bSide{display:none}
+  body.chatmode #bar button{font:500 14px 'Segoe UI',sans-serif;padding:7px 12px}
+  #bar button{border:0;border-radius:8px;padding:6px 9px;background:rgba(128,128,128,.28);color:var(--ink);cursor:pointer;font-size:15px}
+  #bar button.on{background:#e8a33d;color:#111}
+  #dot{width:10px;height:10px;border-radius:50%;background:#c33}
+  #dot.ok{background:#3c3}
+  #err{position:absolute;left:10px;bottom:10px;max-width:50vw;color:#ff8a80;font:12px Consolas,monospace;white-space:pre-wrap;pointer-events:none;z-index:5}
+</style>
+</head>
+<body>
+<div id="stage">
+<canvas id="c"></canvas>
+<div id="overlay"></div>
+<div id="title"></div>
+<div id="caption"></div>
+<div id="bar">
+  <span id="dot" title="Bağlantı"></span>
+  <button id="bPen" class="on" title="Kalem (sen de çiz)">✏️</button>
+  <button id="bErase" title="Kendi çizimlerimi sil">🧽</button>
+  <button id="bHist" title="Kayıtlı tahtalar">📂</button>
+  <button id="bSide" title="Sohbet panelini aç / kapat">💬</button>
+  <button id="bFull" title="Tam ekran (panel otomatik açılır)">⛶</button>
+</div>
+<div id="err"></div>
+</div>
+<script src="/panel.js"></script>
+<script>
+'use strict';
+// ───────────────────────── temel ─────────────────────────
+const W = 1600, H = 900;                         // sanal tuval: her zaman 1600×900
+const $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d'), ov = $('overlay');
+const THEMES = {
+  dark:  { bg:'#14161b', ink:'#ece9e2', grid:'rgba(255,255,255,0.055)', grid2:'rgba(255,255,255,0.12)', dark:true },
+  chalk: { bg:'#1e3b2f', ink:'#f2f0e6', grid:'rgba(255,255,255,0.06)',  grid2:'rgba(255,255,255,0.14)', dark:true },
+  light: { bg:'#fbfaf6', ink:'#1d1d1f', grid:'rgba(0,0,0,0.06)',        grid2:'rgba(0,0,0,0.13)',       dark:false },
+  paper: { bg:'#f4ecd8', ink:'#2b2620', grid:'rgba(80,60,20,0.09)',     grid2:'rgba(80,60,20,0.18)',    dark:false },
+};
+const PAL_D = {red:'#ff6b6b',orange:'#ffa94d',yellow:'#ffd43b',green:'#69db7c',teal:'#38d9a9',cyan:'#66d9e8',blue:'#74c0fc',
+  indigo:'#91a7ff',purple:'#b197fc',pink:'#f783ac',gray:'#adb5bd',white:'#ffffff',black:'#111111',brown:'#c08457'};
+const PAL_L = {red:'#e03131',orange:'#e8590c',yellow:'#f2b705',green:'#2f9e44',teal:'#0c8599',cyan:'#1098ad',blue:'#1971c2',
+  indigo:'#3b5bdb',purple:'#7048e8',pink:'#d6336c',gray:'#868e96',white:'#ffffff',black:'#111111',brown:'#8d5a2b'};
+const FONTS = { hand:"'Caveat','Segoe Print',cursive", sans:"Inter,'Segoe UI',sans-serif", mono:"Consolas,'Courier New',monospace", serif:"Georgia,'Times New Roman',serif" };
+let TH = THEMES.dark, PAL = PAL_D, showGrid = true, defFont = 'hand';
+
+let dpr = 1, S = 1, OX = 0, OY = 0, VW = 0, VH = 0;
+function resize() {
+  const st = $('stage'); dpr = window.devicePixelRatio || 1; VW = st.clientWidth || innerWidth; VH = st.clientHeight || innerHeight;
+  cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr);
+  S = Math.min(VW / W, VH / H); OX = (VW - W * S) / 2; OY = (VH - H * S) / 2;
+}
+addEventListener('resize', resize); new ResizeObserver(resize).observe($('stage')); resize();
+
+const objs = new Map();            // id -> nesne
+const anims = [];                  // aktif animasyonlar
+const behaviors = new Map();       // "id:tür" -> {id, fn, t0}
+const scripts = new Map();         // script id -> {frames, draws, timers, t0}
+const timers = new Set();          // "at" ile zamanlanmış komutlar
+const cam = { id:'camera', cx: W/2, cy: H/2, zoom: 1 };
+const strokes = []; let pen = true, cur = null;
+const mouse = { x: 0, y: 0, down: false };
+let seq = 0, scriptSeq = 0, tNow = 0;
+const T0 = performance.now();
+
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function col(c) { if (c == null || c === false) return null; if (c === 'ink') return TH.ink; if (c === 'bg') return TH.bg; return PAL[c] || c; }
+function rgb(c) {
+  if (typeof c !== 'string') return null; let m;
+  if ((m = c.match(/^#([0-9a-f]{3})$/i))) return [...m[1]].map(h => parseInt(h + h, 16));
+  if ((m = c.match(/^#([0-9a-f]{6})$/i))) return [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16));
+  if ((m = c.match(/^rgba?\(([^)]+)\)$/i))) return m[1].split(',').slice(0, 3).map(parseFloat);
+  return null;
+}
+function w2s(x, y) { return [OX + S * (W/2 + (x - cam.cx) * cam.zoom), OY + S * (H/2 + (y - cam.cy) * cam.zoom)]; }
+function s2w(sx, sy) { return [((sx - OX) / S - W/2) / cam.zoom + cam.cx, ((sy - OY) / S - H/2) / cam.zoom + cam.cy]; }
+function fontOf(f, size, bold) { f = f || defFont; return `${bold ? 700 : 500} ${size * (f === 'hand' ? 1.25 : 1)}px ${FONTS[f] || f}`; }
+
+let errTimer;
+function post(url, data) { fetch(url, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(data) }).catch(() => {}); }
+function report(where, e) {
+  const msg = (e && e.message) || String(e);
+  $('err').textContent = '⚠ ' + where + ': ' + msg; clearTimeout(errTimer);
+  errTimer = setTimeout(() => $('err').textContent = '', 8000);
+  post('/log', { level:'error', where, msg });
+}
+
+// ───────────────────────── animasyon ─────────────────────────
+const EASE = {
+  linear: t => t, in: t => t*t*t, out: t => 1 - (1-t)**3,
+  inOut: t => t < .5 ? 4*t*t*t : 1 - (-2*t + 2)**3 / 2,
+  back: t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3*(t-1)**3 + c1*(t-1)**2; },
+  elastic: t => t === 0 ? 0 : t === 1 ? 1 : 2**(-10*t) * Math.sin((t*10 - .75) * (2*Math.PI) / 3) + 1,
+  bounce: t => { const n = 7.5625, d = 2.75; if (t < 1/d) return n*t*t; if (t < 2/d) return n*(t -= 1.5/d)*t + .75; if (t < 2.5/d) return n*(t -= 2.25/d)*t + .9375; return n*(t -= 2.625/d)*t + .984375; },
+};
+const DEF = { progress:1, alpha:1, scale:1, rot:0, r:40, w:120, h:80, rx:60, ry:40, zoom:1, lw:3, size:36 };
+function lerp(a, b, k) {
+  if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * k;
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) return a.map((v, i) => lerp(v, b[i], k));
+  const ca = rgb(col(a)), cb = rgb(col(b));
+  if (ca && cb) return `rgb(${ca.map((v, i) => Math.round(v + (cb[i] - v) * k)).join(',')})`;
+  return k < 1 ? a : b;
+}
+const clone = v => Array.isArray(v) ? v.map(clone) : v;
+function animate(target, to, opt = {}) {
+  if (!target || !to) return;
+  for (const a of anims) if (a.target === target) for (const k in to) { delete a.to[k]; delete a.from[k]; }
+  const from = {};
+  for (const k in to) { let v = target[k]; if (v === undefined) v = k in DEF ? DEF[k] : (typeof to[k] === 'number' ? 0 : to[k]); from[k] = clone(v); }
+  anims.push({ target, from, to: Object.assign({}, to), dur: Math.max(1, opt.dur ?? 1000), delay: opt.delay ?? 0,
+    ease: EASE[opt.ease] || EASE.inOut, start: performance.now() - pauseAcc, loop: !!opt.loop, yoyo: !!opt.yoyo });
+}
+function stepAnims(now) {
+  for (let i = anims.length - 1; i >= 0; i--) {
+    const a = anims[i]; const el = (now - a.start - a.delay) / a.dur; if (el < 0) continue;
+    const maxC = a.loop ? Infinity : (a.yoyo ? 2 : 1);
+    let c = Math.floor(el), f = el - c, done = false;
+    if (c >= maxC) { done = true; c = maxC - 1; f = 1; }
+    const k = (a.yoyo && c % 2 === 1) ? 1 - f : f; const e = a.ease(k);
+    for (const key in a.to) a.target[key] = lerp(a.from[key], a.to[key], e);
+    if (done || !Object.keys(a.to).length) anims.splice(i, 1);
+  }
+}
+
+// ───────────────────────── yardımcı geometri ─────────────────────────
+function normPts(a) {
+  if (!a || !a.length) return [];
+  if (typeof a[0] === 'number') { const o = []; for (let i = 0; i + 1 < a.length; i += 2) o.push([a[i], a[i+1]]); return o; }
+  if (Array.isArray(a[0])) return a;
+  return a.map(p => [p.x, p.y]);
+}
+function polyLen(p) { let L = 0; for (let i = 1; i < p.length; i++) L += Math.hypot(p[i][0]-p[i-1][0], p[i][1]-p[i-1][1]); return L; }
+function cutPoly(pts, p) {
+  if (p >= 1 || pts.length < 2) return pts;
+  const L = polyLen(pts) * Math.max(0, p), out = [pts[0]]; let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i-1], b = pts[i], d = Math.hypot(b[0]-a[0], b[1]-a[1]);
+    if (acc + d >= L) { const k = d ? (L - acc) / d : 0; out.push([a[0] + (b[0]-a[0])*k, a[1] + (b[1]-a[1])*k]); return out; }
+    acc += d; out.push(b);
+  }
+  return out;
+}
+function tracePoly(pts, smooth) {
+  ctx.beginPath(); if (!pts.length) return;
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  if (smooth && pts.length > 2) {
+    for (let i = 1; i < pts.length - 1; i++) ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0]+pts[i+1][0])/2, (pts[i][1]+pts[i+1][1])/2);
+    const l = pts[pts.length-1]; ctx.lineTo(l[0], l[1]);
+  } else for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+}
+function halfExt(o) {
+  const s = o.scale ?? 1;
+  switch (o.type) {
+    case 'circle': return [(o.r ?? 40) * s, (o.r ?? 40) * s];
+    case 'ellipse': return [(o.rx ?? 60) * s, (o.ry ?? 40) * s];
+    case 'rect': case 'image': return [(o.w ?? 120) * s / 2, (o.h ?? 80) * s / 2];
+    case 'plot': return [(o.w ?? 900) * s / 2, (o.h ?? 500) * s / 2];
+    case 'text': { const n = Math.max(...String(o.text ?? '').split('\n').map(l => l.length)); return [n * (o.size ?? 36) * 0.28 * s, (o.size ?? 36) * 0.6 * s]; }
+    default: return [0, 0];
+  }
+}
+function extent(o, ux, uy) {   // merkezden sınır boyunca uzaklık (u: birim yön)
+  const s = o.scale ?? 1;
+  if (o.type === 'circle') return (o.r ?? 40) * s;
+  if (o.type === 'ellipse') { const a = (o.rx ?? 60) * s, b = (o.ry ?? 40) * s; return a * b / (Math.hypot(b * ux, a * uy) || 1); }
+  const [hx, hy] = halfExt(o); if (!hx && !hy) return 0;
+  return Math.min(ux ? hx / Math.abs(ux) : 1e9, uy ? hy / Math.abs(uy) : 1e9);
+}
+function trim(o, x, y, tx, ty, pad) { const dx = tx - x, dy = ty - y, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, e = extent(o, ux, uy) + pad; return [x + ux * e, y + uy * e]; }
+function linePts(o) {
+  let x1 = o.x1 ?? 0, y1 = o.y1 ?? 0, x2 = o.x2 ?? 100, y2 = o.y2 ?? 0;
+  const A = o.from != null ? objs.get(o.from) : null, B = o.to != null ? objs.get(o.to) : null;
+  if (A) { x1 = A.x ?? 0; y1 = A.y ?? 0; } if (B) { x2 = B.x ?? 0; y2 = B.y ?? 0; }
+  let cx = null, cy = null;
+  if (o.curve) { const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1; cx = (x1 + x2) / 2 - dy / L * o.curve; cy = (y1 + y2) / 2 + dx / L * o.curve; }
+  const pad = o.pad ?? 8;
+  if (A) [x1, y1] = trim(A, x1, y1, cx ?? x2, cy ?? y2, pad);
+  if (B) [x2, y2] = trim(B, x2, y2, cx ?? x1, cy ?? y1, pad);
+  if (cx == null) return [[x1, y1], [x2, y2]];
+  const pts = []; for (let i = 0; i <= 40; i++) { const t = i / 40, u = 1 - t; pts.push([u*u*x1 + 2*u*t*cx + t*t*x2, u*u*y1 + 2*u*t*cy + t*t*y2]); }
+  return pts;
+}
+function head(a, b, size) {
+  const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  ctx.save(); ctx.setLineDash([]); ctx.translate(b[0], b[1]); ctx.rotate(ang);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-size, -size * .55); ctx.lineTo(-size * .8, 0); ctx.lineTo(-size, size * .55); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+// ───────────────────────── çizim ─────────────────────────
+function style(o) {
+  ctx.lineWidth = o.lw ?? 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.setLineDash(o.dash || []);
+  const f = col(o.fill), s = o.stroke === undefined ? (f ? null : TH.ink) : col(o.stroke);
+  if (f) ctx.fillStyle = f; if (s) ctx.strokeStyle = s;
+  if (o.glow) { ctx.shadowColor = s || f || TH.ink; ctx.shadowBlur = o.glow; }
+  return [f, s];
+}
+function paint(fs, p) { if (fs[0] && p >= 1) ctx.fill(); if (fs[1]) ctx.stroke(); }
+
+function drawLine(o, p) {
+  let pts = cutPoly(linePts(o), p); if (pts.length < 2) return;
+  style(o); const c = col(o.color ?? o.stroke) || TH.ink; ctx.strokeStyle = c; ctx.fillStyle = c;
+  const heads = o.heads || (o.type === 'arrow' ? 'end' : null), hs = o.headSize ?? Math.max(14, (o.lw ?? 3) * 4.5);
+  const endH = heads === 'end' || heads === 'both', startH = (heads === 'start' || heads === 'both') && p >= 1;
+  const draw = pts.map(q => q.slice()), n = draw.length;
+  const pull = (i, j) => { const dx = draw[i][0] - draw[j][0], dy = draw[i][1] - draw[j][1], L = Math.hypot(dx, dy); if (L > hs) { draw[i][0] -= dx / L * hs * .7; draw[i][1] -= dy / L * hs * .7; } };
+  if (endH) pull(n - 1, n - 2); if (startH) pull(0, 1);
+  tracePoly(draw, false); ctx.stroke();
+  if (endH) head(pts[n - 2], pts[n - 1], hs);
+  if (startH) head(pts[1], pts[0], hs);
+}
+
+function drawText(o, p) {
+  const size = o.size ?? 36, f = o.font || defFont;
+  ctx.font = fontOf(f, size, o.bold); ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  const lines = String(o.text ?? '').split('\n'), lh = size * (f === 'hand' ? 1.25 : 1) * 1.2, y0 = -(lines.length - 1) * lh / 2;
+  let budget = p >= 1 ? Infinity : Math.round(lines.join('').length * p);
+  ctx.fillStyle = col(o.color ?? o.fill) || TH.ink;
+  if (o.stroke) { ctx.strokeStyle = col(o.stroke); ctx.lineWidth = o.lw ?? 4; ctx.lineJoin = 'round'; }
+  lines.forEach((ln, i) => {
+    if (budget <= 0) return; const s = ln.slice(0, budget); budget -= ln.length;
+    if (o.stroke) ctx.strokeText(s, 0, y0 + i * lh); ctx.fillText(s, 0, y0 + i * lh);
+  });
+}
+
+function niceStep(range, n = 10) { const raw = range / n, p = 10 ** Math.floor(Math.log10(raw)), m = raw / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
+const fmt = v => Math.abs(v) < 1e-9 ? '0' : (+v.toFixed(3)).toLocaleString('tr-TR');
+function compileFn(src) {
+  try { return new Function('x', 't', 'with(Math){return (' + String(src).replace(/\^/g, '**') + ');}'); }
+  catch (e) { report('fonksiyon "' + src + '"', e); return () => NaN; }
+}
+function getFn(f) { if (!f.__c || f.__src !== f.fn) { f.__c = compileFn(f.fn); f.__src = f.fn; } return f.__c; }
+function plotMap(o) {
+  const w = o.w ?? 900, h = o.h ?? 500, x0 = o.xmin ?? -10, x1 = o.xmax ?? 10, y0 = o.ymin ?? -6, y1 = o.ymax ?? 6;
+  return { w, h, x0, x1, y0, y1, X: v => -w/2 + (v - x0) / (x1 - x0) * w, Y: v => h/2 - (v - y0) / (y1 - y0) * h };
+}
+function drawPlot(o, p) {
+  const m = plotMap(o), { w, h, X, Y } = m, ink = TH.ink;
+  ctx.setLineDash([]); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const sx = o.xstep ?? niceStep(m.x1 - m.x0), sy = o.ystep ?? niceStep(m.y1 - m.y0, 8);
+  if (o.grid !== false) {
+    ctx.strokeStyle = TH.grid2; ctx.lineWidth = 1; ctx.beginPath();
+    for (let v = Math.ceil(m.x0 / sx) * sx; v <= m.x1 + 1e-9; v += sx) { ctx.moveTo(X(v), -h/2); ctx.lineTo(X(v), h/2); }
+    for (let v = Math.ceil(m.y0 / sy) * sy; v <= m.y1 + 1e-9; v += sy) { ctx.moveTo(-w/2, Y(v)); ctx.lineTo(w/2, Y(v)); }
+    ctx.stroke();
+  }
+  if (o.axes !== false) {
+    const ax = (m.y0 <= 0 && m.y1 >= 0) ? Y(0) : h/2, ay = (m.x0 <= 0 && m.x1 >= 0) ? X(0) : -w/2;
+    ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-w/2, ax); ctx.lineTo(w/2 + 4, ax); ctx.moveTo(ay, h/2); ctx.lineTo(ay, -h/2 - 4); ctx.stroke();
+    head([w/2 - 10, ax], [w/2 + 14, ax], 14); head([ay, -h/2 + 10], [ay, -h/2 - 14], 14);
+    ctx.save(); ctx.globalAlpha *= .75; ctx.font = "15px Inter,'Segoe UI',sans-serif";
+    if (o.ticks !== false) {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      for (let v = Math.ceil(m.x0 / sx) * sx; v <= m.x1 + 1e-9; v += sx) if (Math.abs(v) > 1e-9) ctx.fillText(fmt(v), X(v), ax + 6);
+      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      for (let v = Math.ceil(m.y0 / sy) * sy; v <= m.y1 + 1e-9; v += sy) if (Math.abs(v) > 1e-9) ctx.fillText(fmt(v), ay - 7, Y(v));
+    }
+    ctx.globalAlpha /= .75; ctx.font = fontOf(null, 26);
+    if (o.xlabel) { ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText(o.xlabel, w/2 + 10, ax - 8); }
+    if (o.ylabel) { ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(o.ylabel, ay + 12, -h/2 - 8); }
+    ctx.restore();
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(-w/2, -h/2, w, h); ctx.clip();
+  const fns = o.fns || (o.fn ? [{ fn: o.fn, color: o.color, lw: o.lw }] : []), N = o.samples ?? 500;
+  for (const f of fns) {
+    const fn = getFn(f), n = Math.floor(N * p);
+    ctx.strokeStyle = col(f.color) || PAL.blue; ctx.lineWidth = f.lw ?? 4; ctx.setLineDash(f.dash || []);
+    ctx.beginPath(); let down = false, py = 0;
+    for (let i = 0; i <= n; i++) {
+      const xv = m.x0 + (m.x1 - m.x0) * i / N; let yv; try { yv = fn(xv, tNow); } catch (e) { yv = NaN; }
+      if (!isFinite(yv)) { down = false; continue; }
+      const px = X(xv), qy = Y(yv); if (down && Math.abs(qy - py) > h * 1.5) down = false;
+      if (!down) { ctx.moveTo(px, qy); down = true; } else ctx.lineTo(px, qy); py = qy;
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.setLineDash([]);
+  for (const pt of o.points || []) {
+    const r = pt.r ?? 7; ctx.fillStyle = col(pt.color) || PAL.red;
+    ctx.beginPath(); ctx.arc(X(pt.x), Y(pt.y), r, 0, Math.PI * 2); ctx.fill();
+    if (pt.label) { ctx.font = fontOf(null, 24); ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(pt.label, X(pt.x) + r + 4, Y(pt.y) - r); }
+  }
+}
+
+const IMG = {};
+function drawImage(o) {
+  let im = IMG[o.src]; if (!im) { im = IMG[o.src] = new Image(); im.src = o.src; }
+  if (!im.complete || !im.naturalWidth) return;
+  const w = o.w ?? im.naturalWidth, h = o.h ?? w * im.naturalHeight / im.naturalWidth;
+  ctx.drawImage(im, -w/2, -h/2, w, h);
+}
+
+function drawTrail(o) {
+  const tr = o.__tr; ctx.save(); ctx.lineWidth = o.trailWidth ?? 2.5; ctx.lineCap = 'round';
+  ctx.strokeStyle = col(o.trailColor ?? o.fill ?? o.stroke) || TH.ink;
+  for (let i = 1; i < tr.length; i++) { ctx.globalAlpha = (o.alpha ?? 1) * (i / tr.length) * .8; ctx.beginPath(); ctx.moveTo(tr[i-1][0], tr[i-1][1]); ctx.lineTo(tr[i][0], tr[i][1]); ctx.stroke(); }
+  ctx.restore();
+}
+
+function drawLabel(o) {
+  if (o.label == null || o.label === '' || o.hidden) return;
+  const size = o.labelSize ?? 28, pos = o.labelPos || (o.type === 'rect' || o.type === 'ellipse' ? 'center' : 'bottom'), g = size * .8;
+  let x, y;
+  if (o.type === 'line' || o.type === 'arrow') {
+    const pts = linePts(o), a = pts[0], b = pts[pts.length - 1], mid = pts[Math.floor(pts.length / 2)];
+    x = pts.length > 2 ? mid[0] : (a[0] + b[0]) / 2; y = pts.length > 2 ? mid[1] : (a[1] + b[1]) / 2;
+    if (pos !== 'center') { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, sgn = pos === 'top' ? -1 : 1; x += -dy / L * g * sgn; y += dx / L * g * sgn; }
+  } else {
+    const [hx, hy] = halfExt(o); x = o.x ?? 0; y = o.y ?? 0;
+    if (pos === 'bottom') y += hy + g; else if (pos === 'top') y -= hy + g; else if (pos === 'left') x -= hx + g * .5; else if (pos === 'right') x += hx + g * .5;
+  }
+  ctx.save();
+  ctx.globalAlpha *= (o.alpha ?? 1) * clamp01(((o.progress ?? 1) - .6) / .4);
+  ctx.font = fontOf(o.labelFont, size, o.labelBold); ctx.textBaseline = 'middle';
+  ctx.textAlign = pos === 'left' ? 'right' : pos === 'right' ? 'left' : 'center';
+  ctx.fillStyle = col(o.labelColor) || TH.ink;
+  const lines = String(o.label).split('\n'), lh = size * 1.3;
+  lines.forEach((l, i) => ctx.fillText(l, x, y + (i - (lines.length - 1) / 2) * lh));
+  ctx.restore();
+}
+
+function drawObj(o) {
+  if (o.hidden || (o.alpha ?? 1) <= 0) return;
+  if (o.__tr && o.__tr.length > 1) drawTrail(o);
+  if (o.type === 'tex' || o.type === 'svg') return;   // HTML katmanında çiziliyor
+  const p = clamp01(o.progress ?? 1), t = o.type;
+  ctx.save();
+  try {
+    ctx.globalAlpha *= (o.alpha ?? 1);
+    if (t === 'line' || t === 'arrow') drawLine(o, p);
+    else {
+      ctx.translate(o.x ?? 0, o.y ?? 0);
+      if (o.rot) ctx.rotate(o.rot * Math.PI / 180);
+      const sc = o.scale ?? 1; if (sc !== 1) ctx.scale(sc, sc);
+      const fs = style(o);
+      switch (t) {
+        case 'circle': { const r = Math.max(0, o.r ?? 40); ctx.beginPath(); if (p >= 1) ctx.arc(0, 0, r, 0, 2 * Math.PI); else ctx.arc(0, 0, r, -Math.PI/2, -Math.PI/2 + 2 * Math.PI * p); paint(fs, p); break; }
+        case 'ellipse': { ctx.beginPath(); ctx.ellipse(0, 0, Math.max(0, o.rx ?? 60), Math.max(0, o.ry ?? 40), 0, -Math.PI/2, -Math.PI/2 + 2 * Math.PI * p); paint(fs, p); break; }
+        case 'rect': {
+          const w = o.w ?? 120, h = o.h ?? 80;
+          if (p >= 1) { ctx.beginPath(); if (o.radius && ctx.roundRect) ctx.roundRect(-w/2, -h/2, w, h, o.radius); else ctx.rect(-w/2, -h/2, w, h); paint(fs, p); }
+          else { tracePoly(cutPoly([[-w/2, -h/2], [w/2, -h/2], [w/2, h/2], [-w/2, h/2], [-w/2, -h/2]], p)); if (fs[1]) ctx.stroke(); }
+          break;
+        }
+        case 'path': case 'polygon': {
+          let pts = normPts(o.points); const closed = t === 'polygon' || o.closed;
+          if (closed && pts.length) pts = pts.concat([pts[0]]);
+          const cp = cutPoly(pts, p); tracePoly(cp, o.smooth);
+          if (fs[0] && p >= 1) ctx.fill(); if (fs[1]) ctx.stroke();
+          if (o.head && cp.length > 1) { ctx.fillStyle = fs[1] || TH.ink; head(cp[cp.length - 2], cp[cp.length - 1], o.headSize ?? Math.max(14, (o.lw ?? 3) * 4.5)); }
+          break;
+        }
+        case 'text': drawText(o, p); break;
+        case 'plot': drawPlot(o, p); break;
+        case 'image': drawImage(o); break;
+      }
+    }
+  } finally { ctx.restore(); }
+  drawLabel(o);
+}
+
+function syncTex() {
+  for (const o of objs.values()) {
+    if (o.type !== 'tex' && o.type !== 'svg') continue;
+    let el = o.__el; if (!el) { el = o.__el = document.createElement('div'); el.className = o.type === 'svg' ? 'svgo' : 'tex'; ov.appendChild(el); }
+    if (o.type === 'svg') {   // Claude'un hazır SVG'si (CSS / SMIL animasyonlu), tuvalin üstünde
+      if (el.__src !== o.svg) {
+        el.__src = o.svg; el.innerHTML = String(o.svg || '');
+        if (paused) el.querySelectorAll('svg').forEach(s => { try { s.pauseAnimations(); } catch (e) {} });
+      }
+      const [sx, sy] = w2s(o.x ?? W / 2, o.y ?? H / 2), k = S * cam.zoom * (o.scale ?? 1);
+      el.style.width = (o.w ?? W) + 'px'; el.style.height = (o.h ?? H) + 'px';
+      el.style.transform = `translate(${sx}px,${sy}px) scale(${k}) translate(-50%,-50%)`;
+      el.style.opacity = o.hidden ? 0 : (o.alpha ?? 1) * clamp01(o.progress ?? 1);
+      continue;
+    }
+    const src = String(o.tex ?? o.text ?? ''), hasK = !!window.katex;
+    if (el.__src !== src || el.__k !== hasK) {
+      el.__src = src; el.__k = hasK;
+      if (hasK) { try { el.innerHTML = katex.renderToString(src, { throwOnError: false, displayMode: !!o.display }); } catch (e) { el.textContent = src; } }
+      else el.textContent = src;
+    }
+    const [sx, sy] = w2s(o.x ?? 0, o.y ?? 0), k = S * cam.zoom * (o.scale ?? 1);
+    el.style.transform = `translate(${sx}px,${sy}px) scale(${k}) translate(-50%,-50%)`;
+    el.style.fontSize = (o.size ?? 40) + 'px'; el.style.color = col(o.color ?? o.fill) || TH.ink;
+    el.style.opacity = o.hidden ? 0 : (o.alpha ?? 1) * clamp01(o.progress ?? 1);
+  }
+}
+
+function drawGrid() {
+  const [x0, y0] = s2w(0, 0), [x1, y1] = s2w(VW, VH), st = 50;
+  ctx.save(); ctx.lineWidth = 1 / (S * cam.zoom); ctx.strokeStyle = TH.grid; ctx.beginPath();
+  for (let x = Math.floor(x0 / st) * st; x <= x1; x += st) { ctx.moveTo(x, y0); ctx.lineTo(x, y1); }
+  for (let y = Math.floor(y0 / st) * st; y <= y1; y += st) { ctx.moveTo(x0, y); ctx.lineTo(x1, y); }
+  ctx.stroke(); ctx.restore();
+}
+
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = TH.bg; ctx.fillRect(0, 0, cv.width, cv.height);
+  const z = cam.zoom;
+  ctx.setTransform(dpr * S * z, 0, 0, dpr * S * z, dpr * (OX + S * (W/2 - cam.cx * z)), dpr * (OY + S * (H/2 - cam.cy * z)));
+  if (showGrid) drawGrid();
+  const list = [...objs.values()].sort((a, b) => (a.z ?? 0) - (b.z ?? 0) || a.__seq - b.__seq);
+  for (const o of list) { try { drawObj(o); } catch (e) { if (!o.__bad) { o.__bad = 1; report('çizim ' + o.id, e); } } }
+  for (const [sid, s] of scripts) for (const d of s.draws.slice()) {
+    ctx.save(); try { d(ctx, tNow - s.t0); } catch (e) { s.draws.splice(s.draws.indexOf(d), 1); report('draw ' + sid, e); } ctx.restore();
+  }
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const s of strokes) { ctx.strokeStyle = s.color; ctx.lineWidth = 4; tracePoly(s.pts, true); ctx.stroke(); }
+  ctx.restore();
+  syncTex();
+}
+
+// Durdur (tahta animasyonu) / ayarlardan animasyon kapalı: zaman donar, devamda kaldığı yerden sürer.
+let paused = false, pausedAt = 0, pauseAcc = 0;
+window.TAHTA_PAUSE = p => {
+  p = !!p; if (p === paused) return;
+  const n = performance.now(); if (p) pausedAt = n; else pauseAcc += n - pausedAt;
+  paused = p; ov.classList.toggle('paused', p);
+  ov.querySelectorAll('svg').forEach(s => { try { p ? s.pauseAnimations() : s.unpauseAnimations(); } catch (e) {} });
+};
+let last = performance.now();
+function loop(realNow) {
+  if (paused) { render(); requestAnimationFrame(loop); return; }
+  const now = realNow - pauseAcc;
+  const dt = Math.min(.05, (now - last) / 1000); last = now; tNow = (now - T0) / 1000;
+  stepAnims(now);
+  for (const [k, b] of behaviors) { try { if (b.fn(dt, tNow - b.t0) === true) behaviors.delete(k); } catch (e) { behaviors.delete(k); report('davranış ' + k, e); } }
+  for (const [sid, s] of scripts) for (const f of s.frames.slice()) {
+    try { f(dt, tNow - s.t0); } catch (e) { s.frames.splice(s.frames.indexOf(f), 1); report('script ' + sid, e); }
+  }
+  for (const o of objs.values()) if (o.trail > 0) { const tr = o.__tr || (o.__tr = []); tr.push([o.x ?? 0, o.y ?? 0]); while (tr.length > o.trail) tr.shift(); }
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ───────────────────────── komutlar ─────────────────────────
+const SKIP = new Set(['op', 'at', 'draw', 'fade', 'pop']);
+function target(id) { if (id === 'camera') return cam; const o = objs.get(id); if (!o) report('bulunamadı', 'id "' + id + '" yok'); return o; }
+function removeObj(id) {
+  const o = objs.get(id); if (!o) return;
+  if (o.__el) o.__el.remove(); objs.delete(id);
+  for (let i = anims.length - 1; i >= 0; i--) if (anims[i].target === o) anims.splice(i, 1);
+  for (const [k, b] of behaviors) if (b.id === id) behaviors.delete(k);
+}
+function addObj(c) {
+  const o = {}; for (const k in c) if (!SKIP.has(k)) o[k] = c[k];
+  if (o.id == null) o.id = 'o' + (++seq);
+  removeObj(o.id);
+  o.__seq = ++seq; if (!o.type) o.type = 'circle';
+  objs.set(o.id, o);
+  if (c.draw) { const t = o.progress ?? 1; o.progress = 0; animate(o, { progress: t }, { dur: c.draw === true ? 1200 : c.draw, ease: 'inOut' }); }
+  if (c.fade) { const a = o.alpha ?? 1; o.alpha = 0; animate(o, { alpha: a }, { dur: c.fade === true ? 600 : c.fade, ease: 'out' }); }
+  if (c.pop) { const s = o.scale ?? 1; o.scale = .001; animate(o, { scale: s }, { dur: c.pop === true ? 600 : c.pop, ease: 'back' }); }
+  return o;
+}
+function setObj(id, props) {
+  const o = target(id); if (!o) return;
+  for (const k in props) if (!SKIP.has(k) && k !== 'id') o[k] = props[k];
+  if ('trail' in props && !props.trail) o.__tr = null;
+}
+function addBehavior(id, kind, fn) { behaviors.set(id + ':' + kind, { id, fn, t0: tNow }); }
+function stopScript(sid) {
+  const s = scripts.get(sid); if (!s) return;
+  s.timers.forEach(h => { clearTimeout(h); clearInterval(h); }); scripts.delete(sid);
+}
+function stopAll(id) {
+  if (id == null) { anims.length = 0; behaviors.clear(); for (const k of [...scripts.keys()]) stopScript(k); return; }
+  const o = id === 'camera' ? cam : objs.get(id);
+  if (o) for (let i = anims.length - 1; i >= 0; i--) if (anims[i].target === o) anims.splice(i, 1);
+  for (const [k, b] of behaviors) if (b.id === id) behaviors.delete(k);
+  stopScript(id);
+}
+function clearAll(keepTimers) {
+  for (const id of [...objs.keys()]) removeObj(id);
+  anims.length = 0; behaviors.clear(); for (const k of [...scripts.keys()]) stopScript(k);
+  if (!keepTimers) { timers.forEach(clearTimeout); timers.clear(); }
+  strokes.length = 0; setTitle(''); setCaption('');
+  Object.assign(cam, { cx: W/2, cy: H/2, zoom: 1 });
+}
+function setTheme(c) {
+  if (c.theme && THEMES[c.theme]) TH = Object.assign({}, THEMES[c.theme]);
+  if (c.color) TH = Object.assign({}, TH, { bg: c.color });
+  if (c.ink) TH = Object.assign({}, TH, { ink: c.ink });
+  PAL = TH.dark ? PAL_D : PAL_L;
+  if ('grid' in c) showGrid = !!c.grid;
+  if (c.font) defFont = c.font;
+  document.documentElement.style.setProperty('--bg', TH.bg); document.documentElement.style.setProperty('--ink', TH.ink);
+}
+function setTitle(text, sub) {
+  const el = $('title'); if (!text) { el.style.opacity = 0; return; }
+  el.textContent = text; if (sub) { const s = document.createElement('small'); s.textContent = sub; el.appendChild(s); }
+  el.style.opacity = 1;
+}
+let capTimer;
+function setCaption(text, dur) {
+  const el = $('caption'); clearTimeout(capTimer);
+  if (!text) { el.style.opacity = 0; return; }
+  el.textContent = text; el.style.opacity = 1; if (dur) capTimer = setTimeout(() => el.style.opacity = 0, dur);
+}
+
+// ses + konuşma metni sağ panelde (panel.js)
+function say(text, opt = {}) { if (window.PANEL) PANEL.say(text, opt); }
+
+function exec(c) {
+  if (!c || typeof c !== 'object') return;
+  if (c.at > 0) { const h = setTimeout(() => { timers.delete(h); exec(Object.assign({}, c, { at: 0, __timed: 1 })); }, c.at); timers.add(h); return; }
+  switch (c.op) {
+    case 'add': addObj(c); break;
+    case 'set': case 'update':
+      for (const id of (c.ids || [c.id])) setObj(id, c);
+      break;
+    case 'animate': {
+      const ids = c.ids || [c.id]; let d = c.delay ?? 0;
+      for (const id of ids) { animate(target(id), c.to, Object.assign({}, c, { delay: d })); d += c.stagger ?? 0; }
+      break;
+    }
+    case 'remove': {
+      const ids = c.ids || [c.id];
+      for (const id of ids) {
+        const o = objs.get(id); if (!o) continue;
+        if (c.fade) { animate(o, { alpha: 0 }, { dur: c.fade === true ? 500 : c.fade, ease: 'out' }); const h = setTimeout(() => { timers.delete(h); if (objs.get(id) === o) removeObj(id); }, (c.fade === true ? 500 : c.fade) + 30); timers.add(h); }
+        else removeObj(id);
+      }
+      break;
+    }
+    case 'clear': clearAll(!!c.__timed); break;
+    case 'bg': setTheme(c); break;
+    case 'title': setTitle(c.text, c.sub); break;
+    case 'caption': setCaption(c.text, c.dur); break;
+    case 'say': say(c.text, c); break;
+    case 'camera': {
+      const to = {}; for (const k of ['cx', 'cy', 'zoom']) if (c[k] != null) to[k] = c[k];
+      if (c.reset) Object.assign(to, { cx: W/2, cy: H/2, zoom: 1 });
+      if (c.dur) animate(cam, to, c); else Object.assign(cam, to);
+      break;
+    }
+    case 'orbit': {
+      const o = target(c.id); if (!o) break;
+      const center = () => { const a = c.around != null ? objs.get(c.around) : null; return a ? { x: a.x ?? 0, y: a.y ?? 0 } : { x: c.cx ?? W/2, y: c.cy ?? H/2 }; };
+      const c0 = center(); const r = c.r ?? Math.hypot((o.x ?? 0) - c0.x, (o.y ?? 0) - c0.y), ry = c.ry ?? r;
+      const a0 = c.phase != null ? c.phase * Math.PI / 180 : Math.atan2((o.y ?? 0) - c0.y, (o.x ?? 0) - c0.x);
+      const per = (c.period ?? 4000) / 1000, dir = c.dir ?? 1;
+      addBehavior(c.id, 'orbit', (dt, t) => { const cc = center(), a = a0 + dir * 2 * Math.PI * t / per; o.x = cc.x + r * Math.cos(a); o.y = cc.y + ry * Math.sin(a); if (c.face) o.rot = a * 180 / Math.PI + 90 * dir; });
+      break;
+    }
+    case 'spin': { const o = target(c.id); if (!o) break; addBehavior(c.id, 'spin', dt => { o.rot = (o.rot ?? 0) + (c.speed ?? 90) * dt; }); break; }
+    case 'follow': {
+      const o = target(c.id); if (!o) break;
+      const pts = normPts(c.points); if (pts.length < 2) break;
+      const L = polyLen(pts), dur = (c.dur ?? 3000) / 1000, ease = EASE[c.ease] || EASE.linear;
+      addBehavior(c.id, 'follow', (dt, t) => {
+        let k = t / dur, done = false;
+        if (c.loop) k %= 1; else if (k >= 1) { k = 1; done = true; }
+        const seg = cutPoly(pts, ease(k)), q = seg[seg.length - 1], q0 = seg[seg.length - 2] || pts[0];
+        o.x = q[0]; o.y = q[1]; if (c.face && (q[0] !== q0[0] || q[1] !== q0[1])) o.rot = Math.atan2(q[1] - q0[1], q[0] - q0[0]) * 180 / Math.PI;
+        return done;
+      });
+      if (L === 0) behaviors.delete(c.id + ':follow');
+      break;
+    }
+    case 'reload': location.reload(); break;   // sayfayı yeniler (geçmişe yazılmaz)
+    case 'prep': window.PANEL && PANEL.prep(c.text); break;   // "hazırlanıyor" göstergesi; text yoksa kapanır
+    case 'script': case 'add': if (window.PANEL) PANEL.prep(''); if (c.op === 'script') runScript(c); else addObj(c); break;
+    case 'status': window.PANEL && PANEL.status(c); break;
+    case 'state': window.PANEL && PANEL.state(c.mode); break;
+    case 'panel': window.PANEL && PANEL.open(c.open); break;
+    case '__chat': window.PANEL && PANEL.chat(c.role, c.text, c.source); break;
+    case '__chatlog': window.PANEL && PANEL.chatlog(c.items || []); break;
+    case '__listener': window.PANEL && PANEL.listener(!!c.on); break;
+    case '__primary': window.PANEL && PANEL.primary(!!c.on); break;
+    case 'stop': stopAll(c.id); break;
+    case 'script': runScript(c); break;
+    case '__reset': clearAll(false); setTheme({ theme: 'dark', grid: true, font: 'hand' }); break;
+    default: report('komut', 'bilinmeyen op "' + c.op + '"');
+  }
+}
+
+// ───────────────────────── script (simülasyon) API ─────────────────────────
+function runScript(c) {
+  const sid = c.id || ('s' + (++scriptSeq));
+  stopScript(sid);
+  const rec = { frames: [], draws: [], timers: [], t0: tNow };
+  scripts.set(sid, rec);
+  const board = {
+    W, H, mouse, ctx,
+    add: o => addObj(Object.assign({ op: 'add' }, o)),
+    set: (id, props) => setObj(id, props),
+    get: id => id === 'camera' ? cam : objs.get(id),
+    remove: id => removeObj(id),
+    animate: (id, to, opt) => animate(id === 'camera' ? cam : objs.get(id), to, opt || {}),
+    cmd: x => (Array.isArray(x) ? x : [x]).forEach(exec),
+    frame: fn => { rec.frames.push(fn); return fn; },
+    draw: fn => { rec.draws.push(fn); return fn; },
+    after: (ms, fn) => { const h = setTimeout(() => { try { fn(); } catch (e) { report('script ' + sid, e); } }, ms); rec.timers.push(h); return h; },
+    every: (ms, fn) => { const h = setInterval(() => { try { fn(); } catch (e) { report('script ' + sid, e); } }, ms); rec.timers.push(h); return h; },
+    plotXY: (pid, x, y) => { const o = objs.get(pid); if (!o) return [0, 0]; const m = plotMap(o), s = o.scale ?? 1; return [(o.x ?? 0) + m.X(x) * s, (o.y ?? 0) + m.Y(y) * s]; },
+    col, rand: (a = 0, b = 1) => a + Math.random() * (b - a),
+    title: (t, s) => setTitle(t, s), caption: (t, d) => setCaption(t, d), say: (t, o) => say(t, o || {}),
+    log: (...a) => post('/log', { level: 'log', where: sid, msg: a.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(' ') }),
+    stop: () => stopScript(sid),
+    get t() { return tNow - rec.t0; },
+  };
+  try { new Function('board', 'W', 'H', c.code)(board, W, H); }
+  catch (e) { report('script ' + sid, e); }
+}
+
+// ───────────────────────── kullanıcı etkileşimi ─────────────────────────
+const rel = e => { const r = cv.getBoundingClientRect(); return s2w(e.clientX - r.left, e.clientY - r.top); };
+cv.addEventListener('pointerdown', e => {
+  const [x, y] = rel(e); mouse.x = x; mouse.y = y; mouse.down = true;
+  if (pen) { cur = { pts: [[x, y]], color: '#ff9f1c' }; strokes.push(cur); cv.setPointerCapture(e.pointerId); }
+});
+cv.addEventListener('pointermove', e => { const [x, y] = rel(e); mouse.x = x; mouse.y = y; if (cur) cur.pts.push([x, y]); });
+addEventListener('pointerup', () => { mouse.down = false; cur = null; });
+$('bPen').onclick = () => { pen = !pen; $('bPen').classList.toggle('on', pen); };
+// Chat modu: Claude kullanıcının kalem çizimlerini göremez → kalem/silgi gizli; kalan düğmelerin adı yazar.
+if (document.body.classList.contains('chatmode')) {
+  pen = false; $('bPen').classList.remove('on');
+  $('bHist').textContent = '📂 Kayıtlar'; $('bFull').textContent = '⛶ Tam ekran';
+}
+$('bErase').onclick = () => { strokes.length = 0; };
+$('bFull').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); };
+$('bSide').onclick = () => window.PANEL && PANEL.open();
+
+// ───────────────────────── bağlantı ─────────────────────────
+function connect() {
+  const es = new EventSource('/events');
+  es.onopen = () => $('dot').classList.add('ok');
+  es.onerror = () => $('dot').classList.remove('ok');
+  es.onmessage = ev => {
+    let data; try { data = JSON.parse(ev.data); } catch (e) { return report('JSON', e); }
+    for (const c of (Array.isArray(data) ? data : [data])) { try { exec(c); } catch (e) { report(c && c.op, e); } }
+  };
+}
+setTheme({ theme: 'dark' });
+// ?durgun: canlı bağlantı yerine tahtanın o anki içeriğini bir kez al (ekran görüntüsü / gömme için)
+// Animasyonlar bitmiş haline atlatılır (CSS: negatif gecikme, SMIL: ileri sar, tuval: başlangıcı geriye al).
+if (new URLSearchParams(location.search).has('durgun')) {
+  const st = document.createElement('style');
+  st.textContent = '*{animation-delay:-30s!important;transition:none!important}';
+  document.head.appendChild(st);
+  fetch('/state').then(r => r.json()).then(cmds => {
+    for (const c of cmds) { const x = Object.assign({}, c); delete x.at; try { exec(x); } catch (e) { report(c && c.op, e); } }
+    for (const a of anims) a.start -= 1e6;
+    setTimeout(() => ov.querySelectorAll('svg').forEach(s => { try { s.setCurrentTime(30); } catch (e) { /* SMIL yok */ } }), 50);
+  });
+} else connect();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
