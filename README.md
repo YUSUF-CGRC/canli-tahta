@@ -1,5 +1,7 @@
 # Canlı Tahta · Live Board for Claude
 
+> A live whiteboard designed specifically for Claude's voice mode: it enhances the quality of your presentation by drawing diagrams, animations, and simulations as you speak. (Computer only)
+
 **[Türkçe](#türkçe) · [English](#english)**
 
 ![Devre elemanları / Circuit elements](docs/ornekler/devre.png)
